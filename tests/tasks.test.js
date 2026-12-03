@@ -1,13 +1,51 @@
 const request = require('supertest');
-const mongoose = require('mongoose');
-const app = require('../app');
 
-jest.setTimeout(15000);
+// simulamos la conexion a bd para que los tests no dependan de un .env externo
+jest.mock('../lib/db', () => jest.fn().mockResolvedValue());
+
+// simulamos el modelo Task en memoria manteniendo ObjectIds validos de mongoose
+jest.mock('../models/Task', () => {
+  const { Types } = require('mongoose');
+  const tasks = [];
+
+  return {
+    create: jest.fn(async (data) => {
+      const nueva = {
+        _id: new Types.ObjectId().toString(),
+        titulo: data.titulo,
+        descripcion: data.descripcion || '',
+        fechaLimite: data.fechaLimite || null,
+        estado: data.estado || 'pendiente',
+        createdAt: new Date().toISOString()
+      };
+      tasks.push(nueva);
+      return nueva;
+    }),
+    find: jest.fn(() => ({
+      sort: jest.fn(async () => [...tasks].reverse())
+    })),
+    findById: jest.fn(async (id) => tasks.find((t) => t._id === id) || null),
+    findByIdAndUpdate: jest.fn(async (id, data) => {
+      const index = tasks.findIndex((t) => t._id === id);
+      if (index === -1) return null;
+      tasks[index] = { ...tasks[index], ...data };
+      return tasks[index];
+    }),
+    findByIdAndDelete: jest.fn(async (id) => {
+      const index = tasks.findIndex((t) => t._id === id);
+      if (index === -1) return null;
+      const [eliminada] = tasks.splice(index, 1);
+      return eliminada;
+    })
+  };
+});
+
+const app = require('../app');
 
 describe('API de gestion de tareas (/tasks)', () => {
   let tareaId;
 
-  // verificar que se puede crear una tarea
+  // 1. verificar que se puede crear una tarea
   test('POST /tasks debe crear una nueva tarea', async () => {
     const res = await request(app)
       .post('/tasks')
@@ -26,7 +64,7 @@ describe('API de gestion de tareas (/tasks)', () => {
     tareaId = res.body._id;
   });
 
-  //validar error cuando falta el titulo
+  // 2. validar error cuando falta el titulo
   test('POST /tasks sin titulo debe devolver 400', async () => {
     const res = await request(app)
       .post('/tasks')
@@ -36,7 +74,7 @@ describe('API de gestion de tareas (/tasks)', () => {
     expect(res.body).toHaveProperty('error');
   });
 
-  // verificar que se puede actualizar una tarea
+  // 3. verificar que se puede actualizar una tarea
   test('PUT /tasks/:id debe actualizar una tarea existente', async () => {
     const res = await request(app)
       .put(`/tasks/${tareaId}`)
@@ -50,7 +88,7 @@ describe('API de gestion de tareas (/tasks)', () => {
     expect(res.body.estado).toBe('completado');
   });
 
-  // verificar que se puede eliminar una tarea
+  // 4. verificar que se puede eliminar una tarea
   test('DELETE /tasks/:id debe eliminar la tarea', async () => {
     const res = await request(app).delete(`/tasks/${tareaId}`);
 
@@ -59,9 +97,5 @@ describe('API de gestion de tareas (/tasks)', () => {
 
     const check = await request(app).get(`/tasks/${tareaId}`);
     expect(check.statusCode).toBe(404);
-  });
-
-  afterAll(async () => {
-    await mongoose.connection.close();
   });
 });
